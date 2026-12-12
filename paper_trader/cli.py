@@ -7,12 +7,24 @@
   python -m paper_trader history
   python -m paper_trader watch add AAPL MSFT && python -m paper_trader watch
   python -m paper_trader snapshot && python -m paper_trader chart
+  python -m paper_trader buy AAPL --dollars 5000          # size by money or by % of equity (--pct 10)
+  python -m paper_trader buy AAPL 10 --limit 180          # pending limit / stop orders
+  python -m paper_trader check                            # fill pending orders from daily bars
+  python -m paper_trader deposit 1000
+  python -m paper_trader perf | stats | report --open     # performance vs SPY, trade stats, dashboard
+  python -m paper_trader demo --offline                   # a year of sample trades to explore
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
+import webbrowser
+from pathlib import Path
 
+import numpy as np
+
+from . import analytics as an
 from . import quotes
 from .ledger import Ledger, TradeError
 
@@ -34,16 +46,52 @@ def cmd_init(L, a, out):
     out(f"Created account '{a.account}' with ${a.cash:,.2f} (fee ${a.fee:.2f}/trade)")
 
 
+def _size(L, a, price):
+    """Quantity from qty, --dollars or --pct (whole shares when sizing by money)."""
+    if a.qty is not None:
+        return a.qty
+    if a.dollars:
+        budget = a.dollars
+    elif a.pct:
+        held = [t for t, p in L.positions(a.account).items() if p.qty > 1e-12]
+        budget = L.valuation(a.account, _prices(held, a.offline))["equity"] * a.pct / 100
+    elif a.cmd == "sell":
+        pos = L.positions(a.account).get(a.ticker.upper())
+        if pos is None or pos.qty <= 1e-12:
+            raise TradeError(f"you hold no {a.ticker.upper()}")
+        return pos.qty  # "sell NVDA" closes the whole position
+    else:
+        raise TradeError("give a quantity, --dollars or --pct")
+    qty = int(budget // price)
+    if qty < 1:
+        raise TradeError(f"${budget:,.2f} buys less than one share at ${price:,.2f}")
+    return qty
+
+
 def cmd_trade(L, a, out):
+    side = a.cmd.upper()
+    if a.limit or a.stop:
+        if a.limit and a.stop:
+            raise TradeError("use either --limit or --stop")
+        trigger = a.limit or a.stop
+        qty = _size(L, a, trigger)
+        oid = L.place_order(a.account, side, a.ticker, qty, "limit" if a.limit else "stop", trigger,
+                            expires=a.expires, note=a.note)
+        out(f"Order #{oid} placed: {side} {qty:g} {a.ticker.upper()} {'limit' if a.limit else 'stop'} @ ${trigger:,.2f}"
+            f"{' until ' + a.expires if a.expires else ' (good till cancelled)'}. Fill it with: paper-trader check")
+        return
     price = a.price
+    if a.date and price is None:
+        raise TradeError("a backdated trade needs --price")
     if price is None:
         if a.offline:
             raise TradeError("--price is required in offline mode")
         price = quotes.last_prices([a.ticker.upper()]).get(a.ticker.upper())
         if price is None:
             raise TradeError(f"no live price for {a.ticker.upper()}; pass --price")
-    tid = L.trade(a.account, a.cmd, a.ticker, a.qty, price, a.note)
-    out(f"#{tid} {a.cmd.upper()} {a.qty:g} {a.ticker.upper()} @ ${price:,.2f}   cash now ${L.cash(a.account):,.2f}")
+    qty = _size(L, a, price)
+    tid = L.trade(a.account, side, a.ticker, qty, price, a.note, ts=a.date)
+    out(f"#{tid} {side} {qty:g} {a.ticker.upper()} @ ${price:,.2f}   cash now ${L.cash(a.account):,.2f}")
 
 
 def cmd_portfolio(L, a, out):
@@ -64,7 +112,7 @@ def cmd_portfolio(L, a, out):
     else:
         out("No open positions.")
     out("")
-    usd = lambda x, sign="": f"{'-' if x < 0 else sign}${abs(x):,.2f}".rjust(16)  # noqa: E731
+    usd = lambda x, sign="": f"{'-' if x < 0 else sign}${abs(x):,.2f}".rjust(16)
     out(f"Cash          {usd(v['cash'])}")
     out(f"Market value  {usd(v['market_value'])}")
     tr = _c(v["total_return"], f"{v['total_return']:+.2%}", color)
@@ -138,6 +186,132 @@ def cmd_chart(L, a, out):
     out(f"Chart saved to {a.out}")
 
 
+def cmd_flow(L, a, out):
+    amount = a.amount if a.cmd == "deposit" else -a.amount
+    if a.amount <= 0:
+        raise TradeError("amount must be positive")
+    L.cash_flow(a.account, amount, a.note, ts=a.date)
+    out(f"{'Deposited' if amount > 0 else 'Withdrew'} ${a.amount:,.2f}   cash now ${L.cash(a.account):,.2f}")
+
+
+def cmd_orders(L, a, out):
+    rows = L.orders(a.account, None if a.all else "open")
+    if not rows:
+        out("No open orders." if not a.all else "No orders yet.")
+        return
+    out(f"{'#':>4}  {'Placed':<11}{'Side':<6}{'Ticker':<8}{'Qty':>8}  {'Type':<6}{'Trigger':>10}  {'Status':<10}Note")
+    for o in rows:
+        out(f"{o['id']:>4}  {o['created'][:10]:<11}{o['side']:<6}{o['ticker']:<8}{o['qty']:>8g}  {o['type']:<6}"
+            f"{o['trigger']:>10,.2f}  {o['status']:<10}{o['note'] or ''}")
+
+
+def cmd_cancel(L, a, out):
+    L.set_order_status(a.id, "cancelled")
+    out(f"Cancelled order #{a.id}")
+
+
+def cmd_check(L, a, out):
+    from .orders import check_orders
+
+    L.account(a.account)
+    fills = check_orders(L, a.account, quotes.Prices(a.offline))
+    if not fills:
+        out(f"No orders filled. {len(L.orders(a.account))} still open.")
+    for f in fills:
+        if f.error:
+            out(f"Order #{f.order_id} {f.side} {f.qty:g} {f.ticker} would have filled on {f.day:%Y-%m-%d} "
+                f"but was rejected: {f.error}")
+        else:
+            out(f"Order #{f.order_id} filled: {f.side} {f.qty:g} {f.ticker} @ ${f.price:,.2f} on {f.day:%Y-%m-%d}")
+
+
+def _fmt(x, kind="pct"):
+    if x is None or not np.isfinite(x):
+        return "–"
+    return {"pct": f"{x:+.2%}", "vol": f"{x:.2%}"}.get(kind, f"{x:.2f}")
+
+
+def cmd_perf(L, a, out):
+    eq = an.equity_history(L, a.account, quotes.Prices(a.offline))
+    p = an.performance(eq)
+    m, b = p["mine"], p.get("bench", {})
+    out(f"Account '{a.account}'  {eq.index[0]:%Y-%m-%d} → {eq.index[-1]:%Y-%m-%d}  ({m['days']} trading days)")
+    out(f"Equity ${eq['equity'].iloc[-1]:,.2f}   net deposits ${L.net_deposits(a.account):,.2f}")
+    out(f"{'':<22}{'You':>10}{quotes.BENCHMARK:>10}")
+    for label, key, kind in [("Time-weighted return", "total", "pct"), ("Annualised", "cagr", "pct"),
+                             ("Volatility", "vol", "vol"), ("Sharpe (rf=0)", "sharpe", "num"),
+                             ("Max drawdown", "max_dd", "pct"), ("Best day", "best_day", "pct"),
+                             ("Worst day", "worst_day", "pct")]:
+        out(f"{label:<22}{_fmt(m[key], kind):>10}{_fmt(b.get(key), kind):>10}")
+    if "beta" in p:
+        out(f"Beta {p['beta']:.2f}   correlation {p['corr']:.2f}   alpha {p['alpha']:+.2%}/yr   "
+            f"information ratio {p['info_ratio']:.2f}")
+
+
+def cmd_stats(L, a, out):
+    st = an.trade_stats(an.round_trips(L.trades(a.account)))
+    if not st["trades"]:
+        out("No closed trades yet: stats appear once you sell something.")
+        return
+    out(f"Closed trades {st['trades']}  ({st['wins']} won, {st['losses']} lost)   win rate {st['win_rate']:.0%}")
+    out(f"Average win  {st['avg_win']:+,.2f} ({st['avg_win_pct']:+.1%})   average loss {st['avg_loss']:+,.2f} "
+        f"({st['avg_loss_pct']:+.1%})")
+    out(f"Profit factor {st['profit_factor']:.2f}   expectancy {st['expectancy']:+,.2f}/trade   total {st['total']:+,.2f}")
+    out(f"Days held: winners {st['avg_days_winners']:.0f}, losers {st['avg_days_losers']:.0f}")
+    out("By ticker:")
+    for tk, r in st["by_ticker"].iterrows():
+        out(f"  {tk:<8}{r['sum']:>+12,.2f}  ({int(r['count'])} trades)")
+
+
+def cmd_report(L, a, out):
+    from .report import build
+
+    page, summary = build(L, a.account, quotes.Prices(a.offline))
+    path = Path(a.out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page)
+    out(f"Equity ${summary['equity']:,.2f}  return {summary['twr']:+.2%} (SPY {_fmt(summary['bench_twr'])})")
+    out(f"Report: {path.resolve()}")
+    if a.open:
+        webbrowser.open(path.resolve().as_uri())
+
+
+FIELDS = ["date", "side", "ticker", "qty", "price", "fee", "note"]
+
+
+def cmd_export(L, a, out):
+    with open(a.out, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(FIELDS)
+        for t in L.trades(a.account):
+            w.writerow([t["ts"], t["side"], t["ticker"], f"{t['qty']:g}", t["price"], t["fee"], t["note"] or ""])
+    out(f"Exported {len(L.trades(a.account))} trades to {a.out}")
+
+
+def cmd_import(L, a, out):
+    """CSV with columns date, side, ticker, qty, price[, fee, note]; rows are applied in date order."""
+    with open(a.file, newline="") as f:
+        rows = list(csv.DictReader(f))
+    missing = {"date", "side", "ticker", "qty", "price"} - set(rows[0] if rows else {})
+    if missing:
+        raise TradeError(f"CSV is missing columns: {', '.join(sorted(missing))}")
+    try:
+        n = L.import_trades(a.account, rows)
+    except (KeyError, ValueError) as e:
+        raise TradeError(f"bad CSV row: {e}") from None
+    out(f"Imported {n} trades into '{a.account}'")
+
+
+def cmd_demo(L, a, out):
+    from .demo import build_demo
+
+    info = build_demo(L, quotes.Prices(a.offline), a.account if a.account != "main" else "demo")
+    name = a.account if a.account != "main" else "demo"
+    out(f"Built account '{name}': {info['trades']} trades since {info['start']:%Y-%m-%d}"
+        f"{' (synthetic prices)' if a.offline else ''}.")
+    out(f"Try: paper-trader report -a {name} --open{' --offline' if a.offline else ''}")
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", "-a", default="main")
@@ -155,9 +329,35 @@ def build_parser():
     for side in ("buy", "sell"):
         p = sub.add_parser(side, parents=[common], help=f"{side} shares")
         p.add_argument("ticker")
-        p.add_argument("qty", type=float)
+        p.add_argument("qty", type=float, nargs="?", help="shares (or use --dollars / --pct)")
         p.add_argument("--price", type=float, help="fill price (default: live price)")
+        p.add_argument("--dollars", type=float, help="size by amount of money")
+        p.add_argument("--pct", type=float, help="size as %% of equity")
+        p.add_argument("--limit", type=float, help="place a pending limit order instead")
+        p.add_argument("--stop", type=float, help="place a pending stop order instead")
+        p.add_argument("--expires", help="order expiry date YYYY-MM-DD (default: good till cancelled)")
+        p.add_argument("--date", help="backdate the trade (YYYY-MM-DD, needs --price)")
         p.add_argument("--note")
+    for flow in ("deposit", "withdraw"):
+        p = sub.add_parser(flow, parents=[common], help=f"{flow} cash")
+        p.add_argument("amount", type=float)
+        p.add_argument("--date")
+        p.add_argument("--note")
+    p = sub.add_parser("orders", parents=[common], help="pending orders")
+    p.add_argument("--all", action="store_true", help="include filled/cancelled/expired")
+    p = sub.add_parser("cancel", parents=[common], help="cancel an order")
+    p.add_argument("id", type=int)
+    sub.add_parser("check", parents=[common], help="fill pending orders from daily price bars")
+    sub.add_parser("perf", parents=[common], help="performance vs SPY")
+    sub.add_parser("stats", parents=[common], help="win rate, profit factor and other trade stats")
+    p = sub.add_parser("report", parents=[common], help="HTML dashboard")
+    p.add_argument("--out", default="reports/dashboard.html")
+    p.add_argument("--open", action="store_true")
+    p = sub.add_parser("export", parents=[common], help="trades to CSV")
+    p.add_argument("--out", default="trades.csv")
+    p = sub.add_parser("import", parents=[common], help="trades from CSV (date,side,ticker,qty,price[,fee,note])")
+    p.add_argument("file")
+    sub.add_parser("demo", parents=[common], help="build a demo account with a year of trades")
     sub.add_parser("portfolio", aliases=["pf"], parents=[common], help="positions and P&L")
     p = sub.add_parser("history", parents=[common], help="trade log")
     p.add_argument("--limit", type=int, default=50)
@@ -175,6 +375,9 @@ def main(argv=None, out=print) -> int:
     L = Ledger(a.db)
     handlers = {"init": cmd_init, "buy": cmd_trade, "sell": cmd_trade, "portfolio": cmd_portfolio, "pf": cmd_portfolio,
                 "history": cmd_history, "watch": cmd_watch, "snapshot": cmd_snapshot, "chart": cmd_chart,
+                "deposit": cmd_flow, "withdraw": cmd_flow, "orders": cmd_orders, "cancel": cmd_cancel,
+                "check": cmd_check, "perf": cmd_perf, "stats": cmd_stats, "report": cmd_report,
+                "export": cmd_export, "import": cmd_import, "demo": cmd_demo,
                 "accounts": lambda L, a, out: out("\n".join(L.accounts()) or "No accounts yet.")}
     try:
         handlers[a.cmd](L, a, out)

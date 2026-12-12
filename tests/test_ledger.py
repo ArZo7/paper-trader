@@ -69,7 +69,7 @@ def test_cli_flow_with_fake_quotes(tmp_path, monkeypatch):
     monkeypatch.setattr(quotes, "last_prices", lambda tickers: {t.upper(): 50.0 for t in tickers})
     db = str(tmp_path / "cli.db")
     lines = []
-    run = lambda *a: cli.main([*a, "--db", db, "--no-color"], out=lines.append)  # noqa: E731
+    run = lambda *a: cli.main([*a, "--db", db, "--no-color"], out=lines.append)
     assert run("init", "--cash", "5000") == 0
     assert run("buy", "TSLA", "10") == 0
     assert "@ $50.00" in lines[-1]
