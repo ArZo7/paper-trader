@@ -1,9 +1,22 @@
 [project]
 name = "paper-trader"
-version = "0.1.0"
-description = "Paper trading in your terminal: fake money, real prices, FIFO P&L"
+version = "1.0.0"
+description = "Paper trading in your terminal: real prices, limit/stop orders, FIFO P&L, performance vs SPY and an HTML dashboard"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Arya" }]
 requires-python = ">=3.10"
-dependencies = ["pandas>=2.0", "matplotlib>=3.7", "yfinance>=0.2.40"]
+keywords = ["paper trading", "stocks", "portfolio", "sqlite", "yfinance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = ["pandas>=2.2", "numpy>=1.24", "matplotlib>=3.7", "yfinance>=0.2.40"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.5"]
 
 [project.scripts]
 paper-trader = "paper_trader.cli:main"
@@ -17,3 +30,11 @@ packages = ["paper_trader"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E731"]

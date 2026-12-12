@@ -5,3 +5,6 @@ __pycache__/
 reports/
 *.egg-info/
 .DS_Store
+*.db
+trades.csv
+equity.png
