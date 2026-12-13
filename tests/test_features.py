@@ -43,8 +43,9 @@ def bars(rows, start="2026-01-05"):
 def test_norm_ts():
     assert norm_ts("2026-03-04") == "2026-03-04T21:00:00+00:00"
     assert norm_ts("2026-03-04T10:00:00-05:00") == "2026-03-04T15:00:00+00:00"
-    with pytest.raises(ValueError):
-        norm_ts("2026-13-01")
+    for bad in ("2026-13-01", "2026/12/01", "yesterday"):
+        with pytest.raises(TradeError, match="bad date"):
+            norm_ts(bad)
 
 
 def test_cash_flows_count_in_cash_and_deposits(L):

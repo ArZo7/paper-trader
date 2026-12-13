@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS watchlist (
 """
 
 
+class TradeError(Exception):
+    pass
+
+
 def default_db() -> Path:
     return Path(os.environ.get("PAPER_TRADER_DB", Path.home() / ".paper_trader.db"))
 
@@ -75,17 +79,16 @@ def norm_ts(ts: str | None) -> str:
     if ts is None:
         return now()
     ts = str(ts).strip()
-    if len(ts) == 10:
-        datetime.strptime(ts, "%Y-%m-%d")  # validates
-        return f"{ts}T21:00:00+00:00"
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    try:
+        if len(ts) == 10:
+            datetime.strptime(ts, "%Y-%m-%d")  # validates
+            return f"{ts}T21:00:00+00:00"
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        raise TradeError(f"bad date {ts!r}: use YYYY-MM-DD, e.g. 2026-03-14") from None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-class TradeError(Exception):
-    pass
 
 
 @dataclass
