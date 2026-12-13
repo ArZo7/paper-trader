@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `export` now includes deposits and withdrawals (side `DEPOSIT`/`WITHDRAW`), so `import` rebuilds an account exactly.
+- A mistyped `--date` gives a clear message instead of a traceback.
+
 ## 1.0.0 — 2026-12-12
 
 ### Added
