@@ -43,8 +43,9 @@ def bars(rows, start="2026-01-05"):
 def test_norm_ts():
     assert norm_ts("2026-03-04") == "2026-03-04T21:00:00+00:00"
     assert norm_ts("2026-03-04T10:00:00-05:00") == "2026-03-04T15:00:00+00:00"
-    with pytest.raises(ValueError):
-        norm_ts("2026-13-01")
+    for bad in ("2026-13-01", "2026/12/01", "yesterday"):
+        with pytest.raises(TradeError, match="bad date"):
+            norm_ts(bad)
 
 
 def test_cash_flows_count_in_cash_and_deposits(L):
@@ -161,6 +162,9 @@ def test_demo_and_full_cli_offline(tmp_path):
     assert run("import", str(tmp_path / "t.csv"), "-a", "copy") == 0
     L = Ledger(db)
     assert len(L.trades("copy")) == len(L.trades("demo"))
+    # deposits and withdrawals travel with the trades, so the copy ends with exactly the same cash
+    assert len(L.cash_flows("copy")) == len(L.cash_flows("demo")) > 0
+    assert L.cash("copy") == pytest.approx(L.cash("demo"))
 
 
 def test_sizing_orders_and_flows_via_cli(tmp_path, monkeypatch):

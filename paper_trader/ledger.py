@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS watchlist (
 """
 
 
+class TradeError(Exception):
+    pass
+
+
 def default_db() -> Path:
     return Path(os.environ.get("PAPER_TRADER_DB", Path.home() / ".paper_trader.db"))
 
@@ -75,17 +79,16 @@ def norm_ts(ts: str | None) -> str:
     if ts is None:
         return now()
     ts = str(ts).strip()
-    if len(ts) == 10:
-        datetime.strptime(ts, "%Y-%m-%d")  # validates
-        return f"{ts}T21:00:00+00:00"
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    try:
+        if len(ts) == 10:
+            datetime.strptime(ts, "%Y-%m-%d")  # validates
+            return f"{ts}T21:00:00+00:00"
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        raise TradeError(f"bad date {ts!r}: use YYYY-MM-DD, e.g. 2026-03-14") from None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-class TradeError(Exception):
-    pass
 
 
 @dataclass
@@ -240,11 +243,23 @@ class Ledger:
         return cur.lastrowid
 
     def import_trades(self, name: str, rows: list[dict]) -> int:
-        """Insert many (possibly backdated) trades in one transaction; nothing is kept if any is invalid."""
+        """Insert many (possibly backdated) trades in one transaction; nothing is kept if any is invalid.
+
+        Rows with side DEPOSIT or WITHDRAW are cash flows: ``price`` holds the amount, ticker and qty are blank.
+        """
         acct = self.account(name)
         try:
             for r in rows:
-                side, qty, price = str(r["side"]).upper(), float(r["qty"]), float(r["price"])
+                side = str(r["side"]).upper()
+                if side in ("DEPOSIT", "WITHDRAW"):
+                    amount = float(r["price"])
+                    if amount <= 0:
+                        raise TradeError(f"bad row: {r}")
+                    self.db.execute("INSERT INTO cash_flows (account, ts, amount, note) VALUES (?,?,?,?)",
+                                    (name, norm_ts(r["date"]), amount if side == "DEPOSIT" else -amount,
+                                     r.get("note") or None))
+                    continue
+                qty, price = float(r["qty"]), float(r["price"])
                 if side not in ("BUY", "SELL") or qty <= 0 or price <= 0:
                     raise TradeError(f"bad row: {r}")
                 fee = float(r["fee"]) if r.get("fee") not in (None, "") else acct["fee"]

@@ -48,7 +48,7 @@ synthetic market, so every feature still works.
 | `perf` | Time-weighted return, volatility, Sharpe, drawdown vs SPY; beta, alpha, information ratio |
 | `stats` | Win rate, profit factor, expectancy, best and worst trades, holding times, P&L by ticker |
 | `report [--open]` | Self-contained HTML dashboard |
-| `export` / `import FILE` | CSV of trades (`date,side,ticker,qty,price[,fee,note]`) |
+| `export` / `import FILE` | CSV of trades (`date,side,ticker,qty,price[,fee,note]`); deposits and withdrawals are rows with side `DEPOSIT`/`WITHDRAW` and the amount as `price` |
 | `watch [add/rm TICKERS]` | Watchlist with daily moves |
 | `demo` | Build a demo account |
 | `snapshot`, `chart` | Manual equity snapshots and chart (still supported) |
