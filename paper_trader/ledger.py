@@ -240,11 +240,23 @@ class Ledger:
         return cur.lastrowid
 
     def import_trades(self, name: str, rows: list[dict]) -> int:
-        """Insert many (possibly backdated) trades in one transaction; nothing is kept if any is invalid."""
+        """Insert many (possibly backdated) trades in one transaction; nothing is kept if any is invalid.
+
+        Rows with side DEPOSIT or WITHDRAW are cash flows: ``price`` holds the amount, ticker and qty are blank.
+        """
         acct = self.account(name)
         try:
             for r in rows:
-                side, qty, price = str(r["side"]).upper(), float(r["qty"]), float(r["price"])
+                side = str(r["side"]).upper()
+                if side in ("DEPOSIT", "WITHDRAW"):
+                    amount = float(r["price"])
+                    if amount <= 0:
+                        raise TradeError(f"bad row: {r}")
+                    self.db.execute("INSERT INTO cash_flows (account, ts, amount, note) VALUES (?,?,?,?)",
+                                    (name, norm_ts(r["date"]), amount if side == "DEPOSIT" else -amount,
+                                     r.get("note") or None))
+                    continue
+                qty, price = float(r["qty"]), float(r["price"])
                 if side not in ("BUY", "SELL") or qty <= 0 or price <= 0:
                     raise TradeError(f"bad row: {r}")
                 fee = float(r["fee"]) if r.get("fee") not in (None, "") else acct["fee"]

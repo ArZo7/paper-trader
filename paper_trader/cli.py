@@ -280,12 +280,18 @@ FIELDS = ["date", "side", "ticker", "qty", "price", "fee", "note"]
 
 
 def cmd_export(L, a, out):
+    """Trades plus deposits/withdrawals (side DEPOSIT/WITHDRAW, amount in the price column), in time order."""
+    trades, flows = L.trades(a.account), L.cash_flows(a.account)
+    rows = [(t["ts"], [t["ts"], t["side"], t["ticker"], f"{t['qty']:g}", t["price"], t["fee"], t["note"] or ""])
+            for t in trades]
+    rows += [(f["ts"], [f["ts"], "DEPOSIT" if f["amount"] > 0 else "WITHDRAW", "", "", abs(f["amount"]), "",
+                        f["note"] or ""]) for f in flows]
     with open(a.out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(FIELDS)
-        for t in L.trades(a.account):
-            w.writerow([t["ts"], t["side"], t["ticker"], f"{t['qty']:g}", t["price"], t["fee"], t["note"] or ""])
-    out(f"Exported {len(L.trades(a.account))} trades to {a.out}")
+        for _, row in sorted(rows, key=lambda r: r[0]):
+            w.writerow(row)
+    out(f"Exported {len(trades)} trades and {len(flows)} deposits/withdrawals to {a.out}")
 
 
 def cmd_import(L, a, out):
@@ -299,7 +305,7 @@ def cmd_import(L, a, out):
         n = L.import_trades(a.account, rows)
     except (KeyError, ValueError) as e:
         raise TradeError(f"bad CSV row: {e}") from None
-    out(f"Imported {n} trades into '{a.account}'")
+    out(f"Imported {n} rows into '{a.account}'")
 
 
 def cmd_demo(L, a, out):

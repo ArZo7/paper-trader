@@ -161,6 +161,9 @@ def test_demo_and_full_cli_offline(tmp_path):
     assert run("import", str(tmp_path / "t.csv"), "-a", "copy") == 0
     L = Ledger(db)
     assert len(L.trades("copy")) == len(L.trades("demo"))
+    # deposits and withdrawals travel with the trades, so the copy ends with exactly the same cash
+    assert len(L.cash_flows("copy")) == len(L.cash_flows("demo")) > 0
+    assert L.cash("copy") == pytest.approx(L.cash("demo"))
 
 
 def test_sizing_orders_and_flows_via_cli(tmp_path, monkeypatch):
